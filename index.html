@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>clip – file</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.3rem; margin-bottom: .25rem; }
+    #crumbs { margin: .5rem 0 1rem; font-size: .95rem; }
+    #crumbs a { color: #0969da; text-decoration: none; }
+    #crumbs a:hover { text-decoration: underline; }
+    ul { padding: 0; margin: 0; border: 1px solid #8884; border-radius: 8px; overflow: hidden; }
+    li { list-style: none; display: flex; align-items: center; gap: .6rem; padding: .55rem .8rem; border-bottom: 1px solid #8883; }
+    li:last-child { border-bottom: 0; }
+    li:hover { background: #8881; }
+    li a { color: inherit; text-decoration: none; flex: 1; word-break: break-all; }
+    .size { font-size: .8rem; opacity: .6; white-space: nowrap; }
+    #msg { opacity: .7; padding: 1rem 0; }
+
+    /* Markdown rendering */
+    #md { border: 1px solid #8884; border-radius: 8px; padding: 1rem 1.5rem; line-height: 1.6; overflow-wrap: break-word; }
+    #md:empty { display: none; }
+    #md h1, #md h2 { border-bottom: 1px solid #8884; padding-bottom: .3rem; }
+    #md a { color: #0969da; }
+    #md img { max-width: 100%; }
+    #md pre { background: #8882; padding: .8rem; border-radius: 6px; overflow-x: auto; }
+    #md code { background: #8882; padding: .1rem .3rem; border-radius: 4px; font-size: .9em; }
+    #md pre code { background: none; padding: 0; }
+    #md blockquote { margin-left: 0; padding-left: 1rem; border-left: 4px solid #8886; opacity: .85; }
+    #md table { border-collapse: collapse; display: block; overflow-x: auto; }
+    #md th, #md td { border: 1px solid #8886; padding: .35rem .7rem; }
+    #md hr { border: 0; border-top: 1px solid #8884; }
+    .raw { font-size: .85rem; margin: -.5rem 0 1rem; }
+    .raw a { color: #0969da; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+</head>
+<body>
+  <h1>clip</h1>
+  <div id="crumbs"></div>
+  <div id="raw" class="raw"></div>
+  <ul id="list"></ul>
+  <article id="md"></article>
+  <div id="msg"></div>
+
+  <script>
+    const OWNER = "picocalendario";
+    const REPO  = "clip";
+    // Leave BRANCH empty to use the repo's default branch.
+    const BRANCH = "";
+    // Files/folders to hide from the listing.
+    const HIDE = new Set([".git", ".github", ".gitignore", "index.html"]);
+
+    const list = document.getElementById("list");
+    const crumbs = document.getElementById("crumbs");
+    const msg = document.getElementById("msg");
+    const mdBox = document.getElementById("md");
+    const rawBox = document.getElementById("raw");
+
+    const esc = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const encPath = p => p.split("/").map(encodeURIComponent).join("/");
+    const fmtSize = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+    const isMd = p => /\.(md|markdown)$/i.test(p);
+    const base = () => location.href.split("#")[0];
+
+    function currentPath() {
+      return decodeURIComponent(location.hash.replace(/^#\/?/, "")).replace(/\/+$/, "");
+    }
+
+    function renderCrumbs(parts) {
+      crumbs.innerHTML = `<a href="#">root</a>` + parts.map((p, i) =>
+        ` / <a href="#/${encPath(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`).join("");
+    }
+
+    // Fix relative links/images inside a rendered markdown file
+    function fixLinks(root, filePath) {
+      const fileUrl = new URL(encPath(filePath), base());
+      const siteRoot = new URL(".", base()).href;
+
+      root.querySelectorAll("img[src]").forEach(img => {
+        const s = img.getAttribute("src");
+        if (!/^(https?:|data:|\/\/)/i.test(s)) img.src = new URL(s, fileUrl).href;
+      });
+
+      root.querySelectorAll("a[href]").forEach(a => {
+        const h = a.getAttribute("href");
+        if (h.startsWith("#")) { a.removeAttribute("href"); return; }   // anchors would clash with routing
+        if (/^(https?:|mailto:|\/\/)/i.test(h)) { a.target = "_blank"; a.rel = "noopener"; return; }
+        const abs = new URL(h, fileUrl);
+        if (abs.href.startsWith(siteRoot)) {
+          const rel = decodeURIComponent(abs.pathname.slice(new URL(siteRoot).pathname.length)).replace(/\/+$/, "");
+          if (isMd(rel) || !/\.[a-z0-9]+$/i.test(rel)) a.href = "#/" + encPath(rel);   // .md or folder -> stay in viewer
+          else a.href = abs.href;                                                          // other files -> open directly
+        } else a.href = abs.href;
+      });
+    }
+
+    async function renderMarkdown(path, parts) {
+      renderCrumbs(parts);
+      rawBox.innerHTML = `<a href="${encPath(path)}">apri file originale</a>`;
+      const res = await fetch(new URL(encPath(path), base()));
+      if (!res.ok) throw new Error("File non trovato.");
+      const text = await res.text();
+      mdBox.innerHTML = DOMPurify.sanitize(marked.parse(text));
+      fixLinks(mdBox, path);
+      msg.textContent = "";
+    }
+
+    async function renderFolder(path, parts) {
+      renderCrumbs(parts);
+      let url = `https://api.github.com/repos/${OWNER}/${REPO}/contents/${encPath(path)}`;
+      if (BRANCH) url += `?ref=${encodeURIComponent(BRANCH)}`;
+
+      const res = await fetch(url);
+      if (res.status === 403 || res.status === 429) throw new Error("Limite di richieste all'API di GitHub raggiunto (60 all'ora per IP). Riprova più tardi.");
+      if (res.status === 404) throw new Error("Cartella non trovata.");
+      if (!res.ok) throw new Error("Errore dell'API di GitHub " + res.status);
+      const items = await res.json();
+      if (!Array.isArray(items)) throw new Error("Questo percorso è un file, non una cartella.");
+
+      const visible = items
+        .filter(i => !HIDE.has(i.name))
+        .sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name, undefined, { numeric: true }) : a.type === "dir" ? -1 : 1);
+
+      list.innerHTML = (path ? `<li><span>⬆️</span><a href="#/${encPath(parts.slice(0, -1).join("/"))}">..</a></li>` : "") +
+        visible.map(i => i.type === "dir"
+          ? `<li><span>📁</span><a href="#/${encPath(i.path)}">${esc(i.name)}/</a></li>`
+          : isMd(i.name)
+            // markdown -> open inside the viewer
+            ? `<li><span>📝</span><a href="#/${encPath(i.path)}">${esc(i.name)}</a><span class="size">${fmtSize(i.size)}</span></li>`
+            // other files -> served by GitHub Pages itself
+            : `<li><span>📄</span><a href="${encPath(i.path)}">${esc(i.name)}</a><span class="size">${fmtSize(i.size)}</span></li>`
+        ).join("");
+
+      msg.textContent = visible.length ? "" : "Questa cartella è vuota.";
+
+      // Show README.md under the listing, like GitHub does
+      const readme = visible.find(i => i.type === "file" && /^readme\.(md|markdown)$/i.test(i.name));
+      if (readme) {
+        try {
+          const r = await fetch(new URL(encPath(readme.path), base()));
+          if (r.ok) {
+            mdBox.innerHTML = DOMPurify.sanitize(marked.parse(await r.text()));
+            fixLinks(mdBox, readme.path);
+          }
+        } catch (_) {}
+      }
+    }
+
+    async function render() {
+      const path = currentPath();
+      const parts = path.split("/").filter(Boolean);
+      msg.textContent = "Caricamento…";
+      list.innerHTML = "";
+      mdBox.innerHTML = "";
+      rawBox.innerHTML = "";
+      window.scrollTo(0, 0);
+
+      try {
+        if (isMd(path)) await renderMarkdown(path, parts);
+        else await renderFolder(path, parts);
+      } catch (e) {
+        msg.textContent = e.message;
+      }
+    }
+
+    window.addEventListener("hashchange", render);
+    render();
+  </script>
+</body>
+</html>
